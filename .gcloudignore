@@ -1,0 +1,13 @@
+.gcloudignore
+.git/
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+
+# service account keys must never be uploaded to Cloud Build
+*-key.json
+key.json
+venv*/

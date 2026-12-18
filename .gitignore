@@ -1,0 +1,12 @@
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+# service account keys: never commit them
+*-key.json
+key.json
+
+# local virtualenv
+venv*/

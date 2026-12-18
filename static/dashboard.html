@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AskDocs · Request lifecycle</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect x=%223%22 y=%2218%22 width=%225%22 height=%2210%22 fill=%22%233355ff%22/%3E%3Crect x=%2212%22 y=%2210%22 width=%225%22 height=%2218%22 fill=%22%233355ff%22/%3E%3Crect x=%2221%22 y=%224%22 width=%225%22 height=%2224%22 fill=%22%233355ff%22/%3E%3C/svg%3E">
+<!--
+  The request lifecycle dashboard
+  ===============================
+  Reads traces from GET /api/traces (see app/observability.py) and shows:
+    * KPIs with percentiles (p50 = the typical request, p95 = the slow tail users complain about)
+    * latency over time and "where the time goes" for recent answers
+    * every request in a table; click one for its full waterfall: spans, events, token arrivals,
+      and the browser's own measurements next to the server's
+
+  Cost control: the first load asks for the newest 200 traces. After that, every refresh sends
+  ?since=<newest timestamp we have>, so the server (and Firestore) returns only NEW traces.
+  An idle dashboard therefore costs about one Firestore read per refresh.
+  Everything is plain HTML, CSS and JavaScript: no build step, no external scripts.
+-->
+<style>
+:root{
+  --bg:#f6f7fb;--panel:#fff;--ink:#141824;--muted:#5d6475;--rule:#e2e5ee;--soft:#eef1f8;
+  --accent:#3355ff;--accent-soft:#e7ecff;--ok:#1a8f5c;--ok-soft:#e3f5ec;--warn:#b25e00;--warn-soft:#fff1dc;--bad:#c4302b;--bad-soft:#fde8e7;
+  --c-ret:#14a3a3;--c-pre:#f08c00;--c-dec:#3355ff;--c-oth:#9aa2b5;--c-client:#8e44ad;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;--sans:system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;
+}
+@media (prefers-color-scheme:dark){:root{
+  --bg:#0f121a;--panel:#171b26;--ink:#e8ebf3;--muted:#9aa2b5;--rule:#2a3040;--soft:#1f2431;
+  --accent:#7d93ff;--accent-soft:#232b4d;--ok:#4cc38a;--ok-soft:#173326;--warn:#f0a947;--warn-soft:#3a2a12;--bad:#ff7a73;--bad-soft:#3a1a19;
+  --c-ret:#3fd0c9;--c-pre:#ffb347;--c-dec:#7d93ff;--c-oth:#5d6475;--c-client:#c084fc;}}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 var(--sans)}
+button,input,select{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+header{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;justify-content:space-between;padding:12px clamp(12px,3vw,24px);background:var(--panel);border-bottom:1px solid var(--rule);position:sticky;top:0;z-index:5}
+.brand{font-weight:700;font-size:1.05rem;display:flex;gap:10px;align-items:center}
+.brand small{color:var(--muted);font-weight:500}
+.ctl{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.ctl select,.ctl input[type=password]{border:1px solid var(--rule);background:var(--panel);border-radius:8px;padding:6px 8px;min-height:36px;font-size:16px}
+.btn{border:1px solid var(--rule);background:var(--panel);border-radius:8px;padding:6px 12px;min-height:36px;cursor:pointer;font-weight:600;text-decoration:none;color:var(--ink);display:inline-flex;align-items:center;gap:6px}
+.btn:hover{border-color:var(--accent)}
+.btn[aria-pressed=true]{background:var(--accent);color:#fff;border-color:var(--accent)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--muted);display:inline-block}
+.dot.on{background:var(--ok);box-shadow:0 0 0 3px var(--ok-soft)}
+.chip{font-size:.75rem;padding:3px 9px;border-radius:999px;background:var(--soft);color:var(--muted);border:1px solid var(--rule);white-space:nowrap}
+main{max-width:1400px;margin:0 auto;padding:18px clamp(12px,3vw,24px) 40px;display:grid;gap:16px}
+.panel{background:var(--panel);border:1px solid var(--rule);border-radius:12px;padding:14px 16px}
+h2{font-size:.95rem;margin:0 0 10px}
+h3{font-size:.85rem;margin:14px 0 6px;color:var(--muted)}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}
+.kpi{background:var(--panel);border:1px solid var(--rule);border-radius:12px;padding:10px 12px}
+.kpi span{font-size:.75rem;color:var(--muted)}
+.kpi b{display:block;font:600 1.35rem var(--mono);margin-top:2px}
+.kpi small{font:.75rem var(--mono);color:var(--muted)}
+.kpi.bad b{color:var(--bad)}
+.grid2{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:16px}
+@media(max-width:900px){.grid2{grid-template-columns:1fr}}
+.chart{width:100%;height:230px;display:block}
+.legend{display:flex;flex-wrap:wrap;gap:12px;font-size:.75rem;color:var(--muted);margin-top:6px}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+.tablewrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:.82rem}
+th{font-weight:600;color:var(--muted);text-align:left;padding:6px 8px;border-bottom:1px solid var(--rule);white-space:nowrap;position:sticky;top:0;background:var(--panel)}
+td{padding:6px 8px;border-bottom:1px solid var(--rule);white-space:nowrap}
+td.num,th.num{text-align:right;font-family:var(--mono)}
+td.q{max-width:280px;overflow:hidden;text-overflow:ellipsis}
+tbody tr{cursor:pointer}
+tbody tr:hover{background:var(--soft)}
+tbody tr.sel{background:var(--accent-soft)}
+.st{font-size:.72rem;font-weight:600;padding:1px 7px;border-radius:999px}
+.st.ok{background:var(--ok-soft);color:var(--ok)}
+.st.not_found{background:var(--warn-soft);color:var(--warn)}
+.st.error,.st.cancelled{background:var(--bad-soft);color:var(--bad)}
+.st.client_error{background:var(--warn-soft);color:var(--warn)}
+.cold{font-size:.68rem;font-weight:700;color:#fff;background:#0e7490;border-radius:4px;padding:0 5px;margin-left:4px}
+.kind{font-family:var(--mono);font-size:.78rem}
+.empty{color:var(--muted);padding:18px 4px}
+.wf{display:grid;grid-template-columns:minmax(120px,220px) minmax(0,1fr) 74px;gap:4px 10px;align-items:center;font-size:.8rem}
+.wf .lbl{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.wf .lbl.child{padding-left:16px;color:var(--muted)}
+.wf .track{position:relative;height:18px;background:var(--soft);border-radius:4px}
+.wf .bar{position:absolute;top:2px;bottom:2px;border-radius:3px;min-width:2px}
+.wf .dur{font-family:var(--mono);text-align:right;color:var(--muted)}
+.wf .tick{position:absolute;top:-2px;bottom:-2px;width:2px;background:var(--ink);opacity:.75}
+.wf .tok{position:absolute;top:4px;width:1px;height:10px;background:var(--panel);opacity:.95}
+.axis{display:flex;justify-content:space-between;font:.7rem var(--mono);color:var(--muted);margin:2px 0 0}
+.evts{display:flex;flex-wrap:wrap;gap:6px 14px;font-size:.78rem;color:var(--muted);margin-top:8px}
+.evts b{color:var(--ink);font-family:var(--mono);font-weight:600}
+.detail-head{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;margin-bottom:10px}
+.detail-head code{font-size:.85rem}
+.kv{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:4px 16px;font-size:.8rem}
+.kv div{display:flex;justify-content:space-between;gap:10px;border-bottom:1px dashed var(--rule);padding:3px 0}
+.kv span{color:var(--muted)}
+.kv b{font-family:var(--mono);font-weight:500;text-align:right;overflow-wrap:anywhere}
+.cmp{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:8px;margin:8px 0}
+.cmp div{background:var(--soft);border-radius:8px;padding:8px 10px}
+.cmp span{display:block;font-size:.72rem;color:var(--muted)}
+.cmp b{font-family:var(--mono)}
+.links a{color:var(--accent);font-size:.82rem;margin-right:14px}
+details summary{cursor:pointer;color:var(--muted);font-size:.82rem;margin-top:10px}
+pre{background:var(--soft);border-radius:8px;padding:10px;overflow:auto;font-size:.75rem;max-height:320px}
+.gloss{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;font-size:.82rem}
+.gloss div{background:var(--soft);border-radius:8px;padding:10px}
+.gloss b{display:block;margin-bottom:2px}
+.note{font-size:.78rem;color:var(--muted)}
+.err{color:var(--bad)}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="13" width="4" height="9" rx="1" fill="var(--c-ret)"/><rect x="8" y="8" width="4" height="14" rx="1" fill="var(--c-pre)"/><rect x="14" y="3" width="4" height="19" rx="1" fill="var(--c-dec)"/><rect x="20" y="10" width="2" height="12" rx="1" fill="var(--c-oth)"/></svg>
+    <span>AskDocs <small>request lifecycle</small></span>
+  </div>
+  <div class="ctl">
+    <span class="chip" id="storeChip">…</span>
+    <label class="note" for="kindSel">Type</label>
+    <select id="kindSel"><option value="answers">Answers</option><option value="all">All requests</option><option value="ingest">Uploads</option><option value="other">Delete / seed</option></select>
+    <label class="note" for="winSel">Window</label>
+    <select id="winSel"><option value="50">Last 50</option><option value="100" selected>Last 100</option><option value="200">Last 200</option></select>
+    <span id="tokWrap" hidden><input type="password" id="token" placeholder="Admin token" aria-label="Admin token" autocomplete="off"></span>
+    <button class="btn" type="button" id="liveBtn" aria-pressed="true"><span class="dot on" id="liveDot"></span> Live</button>
+    <a class="btn" href="/">← App</a>
+  </div>
+</header>
+
+<main>
+  <section class="kpis" id="kpis" aria-label="Key metrics"></section>
+
+  <section class="grid2">
+    <div class="panel">
+      <h2>Latency per request</h2>
+      <svg class="chart" id="latChart" role="img" aria-label="Server TTFT and end-to-end latency for recent requests"></svg>
+      <div class="legend"><span><i style="background:var(--c-pre)"></i>TTFT (server)</span><span><i style="background:var(--c-dec)"></i>End to end (server)</span><span><i style="background:var(--c-client)"></i>TTFT seen by the browser</span></div>
+    </div>
+    <div class="panel">
+      <h2>Where the time goes (recent answers)</h2>
+      <div id="breakdown"></div>
+      <div class="legend"><span><i style="background:var(--c-ret)"></i>Retrieval</span><span><i style="background:var(--c-pre)"></i>Model until first token</span><span><i style="background:var(--c-dec)"></i>Model writing</span><span><i style="background:var(--c-oth)"></i>Other</span></div>
+    </div>
+  </section>
+
+  <section class="panel" id="detail" hidden aria-live="polite"></section>
+
+  <section class="panel">
+    <h2>Every request <span class="note" id="count"></span></h2>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th>Time</th><th>Type</th><th>Question / file</th><th>Status</th><th class="num">TTFB</th><th class="num">TTFT</th><th class="num">TPOT</th><th class="num">E2E</th><th class="num">Browser TTFT</th><th class="num">Tokens in→out</th><th class="num">Cost (est.)</th><th>Instance</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <p class="empty" id="empty" hidden>No requests yet. Ask a question in the app and it appears here within a few seconds.</p>
+    <p class="err" id="err"></p>
+  </section>
+
+  <section class="panel">
+    <h2>What the numbers mean</h2>
+    <div class="gloss">
+      <div><b>TTFB · time to first byte</b>Request start → first byte of the response. With streaming we send a "start" event at once, so it's tiny. Without streaming it equals E2E.</div>
+      <div><b>TTFT · time to first token</b>Request start → first answer token. The wait users feel. Retrieval + the model's prefill (reading the prompt, thinking).</div>
+      <div><b>TPOT · time per output token</b>(last token − first token) ÷ (output tokens − 1). The model's writing speed once it starts. 20 ms ≈ 50 tokens/s.</div>
+      <div><b>E2E · end to end</b>Request start → last byte. ≈ TTFT + TPOT × (tokens − 1). Streaming barely changes it; it changes how long the wait <em>feels</em>.</div>
+      <div><b>Browser numbers</b>Measured by the page with <code>performance.now()</code>. Browser − server ≈ network time, plus anything before our code ran (Cloud Run's front end, a cold start).</div>
+      <div><b>p50 / p95</b>The median request, and the slowest 5%. Averages hide slow tails; users remember the tail.</div>
+      <div><b>Cold start</b>The first request a new instance handles. The container start happens before our timer, so look at the browser TTFT for these rows.</div>
+      <div><b>Cost (est.)</b>Tokens × list price (env PRICE_*_PER_M). Thinking tokens count as output. Offline mode is free.</div>
+    </div>
+  </section>
+</main>
+
+<script>
+{
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const store = { get(k) { try { return sessionStorage.getItem(k) || ""; } catch (e) { return ""; } }, set(k, v) { try { sessionStorage.setItem(k, v); } catch (e) {} } };
+const POLL_MS = 5000;
+const traces = new Map();          // id -> trace; everything we've loaded so far
+let newestTs = 0, project = null, live = true, timer = null, selected = null, lastSig = "";
+
+const fmt = ms => ms == null ? "–" : ms >= 10000 ? (ms / 1000).toFixed(1) + " s" : ms >= 100 ? Math.round(ms) + " ms" : (+ms).toFixed(1) + " ms";
+const money = v => v ? "$" + (v < 0.01 ? v.toFixed(5) : v.toFixed(3)) : "–";
+const pct = (arr, p) => { const a = arr.filter(v => v != null).sort((x, y) => x - y); if (!a.length) return null; const i = Math.min(a.length - 1, Math.max(0, Math.ceil(p / 100 * a.length) - 1)); return a[i]; };
+const isAnswer = t => t.kind === "ask" || t.kind === "ask_stream";
+
+async function api(path, opts = {}) {
+  const headers = Object.assign({}, opts.headers || {});
+  const tok = $("#token").value.trim(); if (tok) headers["X-Admin-Token"] = tok;
+  const res = await fetch(path, Object.assign({}, opts, { headers }));
+  let body = null; try { body = await res.json(); } catch (e) {}
+  if (res.status === 401) { $("#tokWrap").hidden = false; throw new Error("This dashboard needs the admin token (top right)."); }
+  if (!res.ok) throw new Error((body && body.detail) || `HTTP ${res.status}`);
+  return body;
+}
+
+// ------------------------------------------------------------------ loading (cheap by design)
+async function poll() {
+  try {
+    const first = newestTs === 0;
+    const r = await api(`/api/traces?since=${newestTs}&limit=${first ? 200 : 100}`);
+    project = r.project; $("#storeChip").textContent = `traces: ${r.store} · instance ${r.instance.instance_id}`;
+    r.traces.forEach(t => { traces.set(t.id, t); newestTs = Math.max(newestTs, t.started_ts); });
+    // The browser reports its own timings a moment AFTER the trace is stored, so refresh the few
+    // recent answers that don't have them yet (at most 3 single reads per refresh).
+    const missing = [...traces.values()].filter(t => isAnswer(t) && t.status === "ok" && !(t.client && t.client.e2e_ms != null) && Date.now() / 1000 - t.started_ts < 60).slice(0, 3);
+    for (const t of missing) { try { traces.set(t.id, await api(`/api/traces/${t.id}`)); } catch (e) {} }
+    $("#err").textContent = "";
+    render();
+    if (first && location.hash.length > 1) openTrace(decodeURIComponent(location.hash.slice(1)));
+  } catch (e) { $("#err").textContent = e.message; }
+}
+function schedule() { clearInterval(timer); if (live) timer = setInterval(poll, POLL_MS); }
+$("#liveBtn").addEventListener("click", e => {
+  live = !live; e.currentTarget.setAttribute("aria-pressed", live); $("#liveDot").classList.toggle("on", live);
+  schedule(); if (live) poll();
+});
+// Pause polling while the tab is hidden: no reads nobody is looking at.
+document.addEventListener("visibilitychange", () => { if (document.hidden) clearInterval(timer); else if (live) { poll(); schedule(); } });
+$("#token").value = store.get("askdocs-token");
+$("#token").addEventListener("change", e => { store.set("askdocs-token", e.target.value); newestTs = 0; traces.clear(); poll(); });
+["#kindSel", "#winSel"].forEach(s => $(s).addEventListener("change", render));
+
+// ------------------------------------------------------------------ rendering
+function view() {
+  const k = $("#kindSel").value, n = +$("#winSel").value;
+  return [...traces.values()]
+    .filter(t => k === "all" ? true : k === "answers" ? isAnswer(t) : k === "ingest" ? t.kind === "ingest" : (t.kind === "delete" || t.kind === "seed"))
+    .sort((a, b) => b.started_ts - a.started_ts).slice(0, n);
+}
+
+function render() {
+  const v = view();
+  kpis(v); latChart(v); breakdown(v); table(v);
+  $("#count").textContent = `(${v.length} shown, ${traces.size} loaded)`;
+  $("#empty").hidden = v.length > 0;
+  if (selected && traces.has(selected)) {
+    // redraw only if the trace changed (e.g. the browser's numbers arrived), so an open <details> stays open
+    const t = traces.get(selected), sig = t.id + JSON.stringify(t.client || {}) + t.status;
+    if (sig !== lastSig) { lastSig = sig; drawDetail(t); }
+  }
+}
+
+function kpis(v) {
+  const m = k => v.map(t => t.metrics && t.metrics[k]);
+  const errors = v.filter(t => t.status === "error" || t.status === "cancelled").length;
+  const tokOut = v.reduce((s, t) => s + ((t.attrs && t.attrs.output_tokens) || 0), 0);
+  const cost = v.reduce((s, t) => s + ((t.metrics && t.metrics.cost_usd) || 0), 0);
+  const clientTtft = v.map(t => t.client && t.client.ttft_ms);
+  const tiles = [
+    ["Requests", v.length, `${v.filter(t => t.cold_start).length} cold start${v.filter(t => t.cold_start).length === 1 ? "" : "s"}`],
+    ["Error rate", v.length ? (errors / v.length * 100).toFixed(1) + "%" : "–", `${errors} failed or cancelled`, errors > 0],
+    ["TTFB p50", fmt(pct(m("ttfb_ms"), 50)), "p95 " + fmt(pct(m("ttfb_ms"), 95))],
+    ["TTFT p50", fmt(pct(m("ttft_ms"), 50)), "p95 " + fmt(pct(m("ttft_ms"), 95))],
+    ["Browser TTFT p50", fmt(pct(clientTtft, 50)), "p95 " + fmt(pct(clientTtft, 95))],
+    ["TPOT p50", fmt(pct(m("tpot_ms"), 50)), "p95 " + fmt(pct(m("tpot_ms"), 95))],
+    ["E2E p50", fmt(pct(m("e2e_ms"), 50)), "p95 " + fmt(pct(m("e2e_ms"), 95))],
+    ["Output tokens", tokOut.toLocaleString(), "sum over shown requests"],
+    ["Model cost (est.)", cost ? "$" + cost.toFixed(4) : "$0", "sum over shown requests"]
+  ];
+  $("#kpis").innerHTML = tiles.map(([a, b, c, bad]) => `<div class="kpi ${bad ? "bad" : ""}"><span>${esc(a)}</span><b>${esc(b)}</b><small>${esc(c)}</small></div>`).join("");
+}
+
+function latChart(v) {
+  const svg = $("#latChart"), W = svg.clientWidth || 600, H = 230, L = 52, R = 12, T = 12, B = 26;
+  const pts = v.filter(t => t.metrics && t.metrics.e2e_ms != null).slice().reverse();
+  if (!pts.length) { svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="var(--muted)" font-size="13">No requests yet</text>`; return; }
+  const maxY = Math.max(...pts.map(t => Math.max(t.metrics.e2e_ms || 0, (t.client && t.client.ttft_ms) || 0))) * 1.12 || 1;
+  const x = i => L + (pts.length === 1 ? (W - L - R) / 2 : i * (W - L - R) / (pts.length - 1));
+  const y = val => T + (H - T - B) * (1 - val / maxY);
+  let g = "";
+  for (let i = 0; i <= 4; i++) { const val = maxY * i / 4, yy = y(val); g += `<line x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}" stroke="var(--rule)"/><text x="${L - 6}" y="${yy + 4}" text-anchor="end" font-size="10" fill="var(--muted)" font-family="var(--mono)">${esc(fmt(val))}</text>`; }
+  const line = (key, color, from) => { const p = pts.map((t, i) => { const val = from === "client" ? t.client && t.client[key] : t.metrics[key]; return val == null ? null : [x(i), y(val)]; }).filter(Boolean); return p.length ? `<polyline fill="none" stroke="${color}" stroke-width="2" points="${p.map(q => q.join(",")).join(" ")}"/>` + p.map(q => `<circle cx="${q[0]}" cy="${q[1]}" r="3" fill="${color}"/>`).join("") : ""; };
+  g += line("e2e_ms", "var(--c-dec)") + line("ttft_ms", "var(--c-pre)") + line("ttft_ms", "var(--c-client)", "client");
+  const first = new Date(pts[0].started_ts * 1000), last = new Date(pts[pts.length - 1].started_ts * 1000);
+  g += `<text x="${L}" y="${H - 6}" font-size="10" fill="var(--muted)">${first.toLocaleTimeString()}</text><text x="${W - R}" y="${H - 6}" text-anchor="end" font-size="10" fill="var(--muted)">${last.toLocaleTimeString()}</text>`;
+  // invisible hit areas: click a point to open that request
+  g += pts.map((t, i) => `<rect x="${x(i) - 6}" y="${T}" width="12" height="${H - T - B}" fill="transparent" data-id="${esc(t.id)}" style="cursor:pointer"><title>${esc((t.attrs && t.attrs.question) || t.kind)} · E2E ${esc(fmt(t.metrics.e2e_ms))}</title></rect>`).join("");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`); svg.innerHTML = g;
+}
+$("#latChart").addEventListener("click", e => { const r = e.target.closest("[data-id]"); if (r) openTrace(r.dataset.id); });
+
+function parts(t) {
+  const m = t.metrics || {}, e2e = m.e2e_ms || 0, ret = m.retrieval_ms || 0;
+  const pre = m.model_ttft_ms || 0, dec = m.decode_ms || 0;
+  return { ret, pre, dec, oth: Math.max(0, e2e - ret - pre - dec), e2e };
+}
+function breakdown(v) {
+  const rows = v.filter(t => isAnswer(t) && t.metrics && t.metrics.e2e_ms != null).slice(0, 12);
+  if (!rows.length) { $("#breakdown").innerHTML = '<p class="empty">Ask a few questions to see the split.</p>'; return; }
+  const max = Math.max(...rows.map(t => t.metrics.e2e_ms));
+  $("#breakdown").innerHTML = rows.map(t => { const p = parts(t), w = k => (p[k] / max * 100).toFixed(2) + "%";
+    return `<div class="wf" style="grid-template-columns:minmax(80px,150px) minmax(0,1fr) 64px;margin-bottom:4px" data-id="${esc(t.id)}">
+      <span class="lbl" title="${esc((t.attrs && t.attrs.question) || "")}">${esc((t.attrs && t.attrs.question) || t.id)}</span>
+      <span class="track" style="display:flex;overflow:hidden;cursor:pointer"><i style="width:${w("ret")};background:var(--c-ret)"></i><i style="width:${w("pre")};background:var(--c-pre)"></i><i style="width:${w("dec")};background:var(--c-dec)"></i><i style="width:${w("oth")};background:var(--c-oth)"></i></span>
+      <span class="dur">${esc(fmt(p.e2e))}</span></div>`; }).join("");
+}
+$("#breakdown").addEventListener("click", e => { const r = e.target.closest("[data-id]"); if (r) openTrace(r.dataset.id); });
+
+function table(v) {
+  $("#rows").innerHTML = v.map(t => { const m = t.metrics || {}, a = t.attrs || {}, c = t.client || {};
+    const what = a.question || a.doc || (t.kind === "seed" ? `${a.loaded ?? ""} sample docs` : t.route);
+    const tok = a.input_tokens != null ? `${a.input_tokens}→${a.output_tokens ?? 0}` : a.output_tokens ? `~${a.output_tokens}` : "–";
+    return `<tr data-id="${esc(t.id)}" class="${t.id === selected ? "sel" : ""}">
+      <td>${esc(new Date(t.started_ts * 1000).toLocaleTimeString())}</td><td class="kind">${esc(t.kind)}</td>
+      <td class="q" title="${esc(what)}">${esc(what)}</td><td><span class="st ${esc(t.status)}">${esc(t.status.replace("_", " "))}</span></td>
+      <td class="num">${fmt(m.ttfb_ms)}</td><td class="num">${fmt(m.ttft_ms)}</td><td class="num">${fmt(m.tpot_ms)}</td><td class="num">${fmt(m.e2e_ms)}</td>
+      <td class="num">${fmt(c.ttft_ms)}</td><td class="num">${esc(tok)}</td><td class="num">${money(m.cost_usd)}</td>
+      <td class="kind">${esc(t.instance_id)}${t.cold_start ? '<span class="cold" title="First request on this instance">COLD</span>' : ""}</td></tr>`; }).join("");
+}
+$("#rows").addEventListener("click", e => { const r = e.target.closest("tr[data-id]"); if (r) openTrace(r.dataset.id); });
+
+// ------------------------------------------------------------------ one request, end to end
+async function openTrace(id) {
+  selected = id; lastSig = ""; history.replaceState(null, "", "#" + encodeURIComponent(id));
+  try { traces.set(id, await api(`/api/traces/${encodeURIComponent(id)}`)); } catch (e) { if (!traces.has(id)) { $("#err").textContent = e.message; return; } }
+  render();
+  $("#detail").scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "start" });
+}
+
+function drawDetail(t) {
+  const m = t.metrics || {}, a = t.attrs || {}, c = t.client || {}, total = Math.max(m.e2e_ms || 1, c.e2e_ms || 0, 1);
+  const color = n => n === "retrieve" || n === "embed_query" || n === "vector_search" ? "var(--c-ret)" : n === "llm.prefill" ? "var(--c-pre)" : n === "llm.decode" || n === "llm" ? "var(--c-dec)" : "var(--c-oth)";
+  const pos = (s, e) => `left:${(s / total * 100).toFixed(3)}%;width:${Math.max(0.3, (e - s) / total * 100).toFixed(3)}%`;
+  const ev = n => (t.events || []).find(x => x.name === n);
+  const ticks = ["first_byte", "first_token", "done"].map(n => ev(n)).filter(Boolean).map(x => `<span class="tick" style="left:${(x.at_ms / total * 100).toFixed(3)}%" title="${esc(x.name)} at ${esc(fmt(x.at_ms))}"></span>`).join("");
+  const spans = (t.spans || []).slice().sort((x, y) => x.start_ms - y.start_ms || (x.parent ? 1 : -1));
+  const decode = spans.find(s => s.name === "llm.decode");
+  const tokens = (t.token_times || []).map(tt => `<span class="tok" style="left:${(tt / total * 100).toFixed(3)}%"></span>`).join("");
+  const row = (label, child, inner, dur) => `<span class="lbl ${child ? "child" : ""}" title="${esc(label)}">${esc(label)}</span><span class="track">${inner}</span><span class="dur">${esc(dur)}</span>`;
+  let wf = row("request (server)", false, `<span class="bar" style="${pos(0, m.e2e_ms || 0)};background:var(--soft);outline:1px solid var(--rule)"></span>${ticks}`, fmt(m.e2e_ms));
+  spans.forEach(s => { const e = s.end_ms ?? m.e2e_ms; const extra = s === decode ? tokens : "";
+    wf += row(s.name + (s.attrs && s.attrs.model ? ` · ${s.attrs.model}` : s.attrs && s.attrs.backend ? ` · ${s.attrs.backend}` : ""), !!s.parent, `<span class="bar" style="${pos(s.start_ms, e)};background:${color(s.name)};opacity:${s.parent ? 1 : .55}"></span>${extra}`, fmt(e - s.start_ms)); });
+  if (c.e2e_ms != null) {
+    wf += row("browser's view", false, `<span class="bar" style="${pos(0, c.e2e_ms)};background:var(--c-client);opacity:.35"></span>` +
+      [["ttfb_ms", "first byte"], ["ttft_ms", "first token"]].filter(([k]) => c[k] != null).map(([k, n]) => `<span class="tick" style="left:${(c[k] / total * 100).toFixed(3)}%;background:var(--c-client)" title="browser ${n} at ${fmt(c[k])}"></span>`).join(""), fmt(c.e2e_ms));
+  }
+  const links = project ? `<span class="links"><a href="https://console.cloud.google.com/logs/query;query=${encodeURIComponent(`jsonPayload.id="${t.id}"`)}?project=${encodeURIComponent(project)}" target="_blank" rel="noopener">Open in Cloud Logging ↗</a>${t.cloud_trace_id ? `<a href="https://console.cloud.google.com/traces/list?tid=${encodeURIComponent(t.cloud_trace_id)}&project=${encodeURIComponent(project)}" target="_blank" rel="noopener">Open Cloud Run's trace ↗</a>` : ""}</span>` : `<span class="note">Console links appear when the app runs on Google Cloud.</span>`;
+  const net = c.ttft_ms != null && m.ttft_ms != null ? c.ttft_ms - m.ttft_ms : null;
+  const facts = [["Revision", t.revision], ["Instance", t.instance_id + (t.cold_start ? " (cold start)" : "")], ["Instance age", t.instance_uptime_s + " s"], ["Platform", t.platform],
+    ["Embeddings / store", ((t.spans || []).find(s => s.name === "embed_query")?.attrs?.model || "–") + " / " + ((t.spans || []).find(s => s.name === "vector_search")?.attrs?.backend || "–")],
+    ["Model", (t.spans || []).find(s => s.name === "llm")?.attrs?.model || (a.llm_skipped ? "not called (nothing relevant)" : "–")],
+    ["Top score / relevant", `${a.top_score ?? "–"} / ${a.relevant ?? "–"} of ${a.hits ?? "–"}`], ["Cited", (a.cited || []).join(", ") || "–"],
+    ["Tokens in / out / thinking", `${a.input_tokens ?? "–"} / ${a.output_tokens ?? "–"}${a.tokens_estimated ? " (est.)" : ""} / ${a.thinking_tokens ?? "–"}`],
+    ["Tokens per second", m.tokens_per_s ?? "–"], ["Stream chunks", (t.token_times || []).length], ["Cost (est.)", money(m.cost_usd)],
+    ["Cloud Trace ID", t.cloud_trace_id || "– (not on Cloud Run)"], ["Started", new Date(t.started_ts * 1000).toLocaleString()]];
+  $("#detail").hidden = false;
+  $("#detail").innerHTML = `
+    <div class="detail-head"><h2 style="margin:0">Request <code>${esc(t.id)}</code></h2><span class="kind">${esc(t.kind)}</span><span class="st ${esc(t.status)}">${esc(t.status.replace("_", " "))}</span>${t.cold_start ? '<span class="cold">COLD START</span>' : ""}
+      <button class="btn" type="button" id="closeDetail" style="margin-left:auto">Close</button></div>
+    ${a.question || a.doc ? `<p style="margin:0 0 8px"><b>${a.question ? "Question" : "File"}:</b> ${esc(a.question || a.doc)}</p>` : ""}
+    ${t.error ? `<p class="err">${esc(t.error)}</p>` : ""}
+    <div class="cmp">
+      <div><span>TTFB server / browser</span><b>${fmt(m.ttfb_ms)} / ${fmt(c.ttfb_ms)}</b></div>
+      <div><span>TTFT server / browser</span><b>${fmt(m.ttft_ms)} / ${fmt(c.ttft_ms)}</b></div>
+      <div><span>Model TTFT (prefill)</span><b>${fmt(m.model_ttft_ms)}</b></div>
+      <div><span>TPOT</span><b>${fmt(m.tpot_ms)}</b></div>
+      <div><span>E2E server / browser</span><b>${fmt(m.e2e_ms)} / ${fmt(c.e2e_ms)}</b></div>
+      <div><span>Network + platform (browser − server TTFT)</span><b>${fmt(net)}</b></div>
+    </div>
+    <h3>Waterfall: each step on one time axis (0 → ${esc(fmt(total))})</h3>
+    <div class="wf">${wf}</div>
+    <div class="axis"><span>0</span><span>${esc(fmt(total / 4))}</span><span>${esc(fmt(total / 2))}</span><span>${esc(fmt(total * 3 / 4))}</span><span>${esc(fmt(total))}</span></div>
+    <div class="evts">${(t.events || []).map(x => `<span>${esc(x.name.replace("_", " "))} <b>${esc(fmt(x.at_ms))}</b></span>`).join("")}${(t.token_times || []).length ? `<span>thin white ticks on llm.decode = each streamed chunk arriving</span>` : ""}</div>
+    <h3>Facts</h3><div class="kv">${facts.map(([k, v]) => `<div><span>${esc(k)}</span><b>${esc(v)}</b></div>`).join("")}</div>
+    <p style="margin-top:12px">${links}</p>
+    <details><summary>Raw trace JSON (what's stored and logged)</summary><pre>${esc(JSON.stringify(t, null, 2))}</pre></details>`;
+  $("#closeDetail").addEventListener("click", () => { selected = null; lastSig = ""; $("#detail").hidden = true; history.replaceState(null, "", location.pathname); render(); });
+}
+
+window.addEventListener("resize", () => latChart(view()));
+poll(); schedule();
+}
+</script>
+</body>
+</html>

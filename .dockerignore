@@ -1,0 +1,17 @@
+.git
+.venv
+venv
+__pycache__
+*.pyc
+.pytest_cache
+.env
+tests
+scripts
+*.md
+!sample_docs/*.md
+
+# service account keys must never enter an image or a build upload
+*-key.json
+key.json
+venv*/
+.github

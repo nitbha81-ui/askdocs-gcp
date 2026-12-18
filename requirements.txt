@@ -1,0 +1,5 @@
+fastapi[standard]==0.165.0
+google-genai==3.6.1
+google-cloud-firestore==2.34.1
+google-cloud-storage==3.17.3
+pypdf==6.17.0

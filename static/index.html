@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AskDocs · RAG on Google Cloud</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect x=%224%22 y=%223%22 width=%2218%22 height=%2224%22 rx=%224%22 fill=%22%233355ff%22/%3E%3Ccircle cx=%2222%22 cy=%2221%22 r=%226%22 fill=%22white%22 stroke=%22%233355ff%22 stroke-width=%223%22/%3E%3C/svg%3E">
+<style>
+:root{
+  --bg:#f6f7fb;--panel:#ffffff;--ink:#141824;--muted:#5d6475;--rule:#e2e5ee;--soft:#eef1f8;
+  --accent:#3355ff;--accent-ink:#ffffff;--accent-soft:#e7ecff;--ok:#1a8f5c;--ok-soft:#e3f5ec;--warn:#b25e00;--warn-soft:#fff1dc;--bad:#c4302b;--bad-soft:#fde8e7;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  --sans:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
+  --radius:12px;--shadow:0 1px 2px rgba(20,24,36,.06),0 4px 16px rgba(20,24,36,.05);
+}
+@media (prefers-color-scheme:dark){:root{
+  --bg:#0f121a;--panel:#171b26;--ink:#e8ebf3;--muted:#9aa2b5;--rule:#2a3040;--soft:#1f2431;
+  --accent:#7d93ff;--accent-ink:#0f121a;--accent-soft:#232b4d;--ok:#4cc38a;--ok-soft:#173326;--warn:#f0a947;--warn-soft:#3a2a12;--bad:#ff7a73;--bad-soft:#3a1a19;
+  --shadow:none;}}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.55 var(--sans)}
+button,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+header{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;justify-content:space-between;padding:14px clamp(14px,3vw,28px);background:var(--panel);border-bottom:1px solid var(--rule);position:sticky;top:0;z-index:5}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:1.1rem}
+.brand small{font-weight:500;color:var(--muted);font-size:.85rem}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{font-size:.75rem;padding:3px 9px;border-radius:999px;background:var(--soft);color:var(--muted);border:1px solid var(--rule);white-space:nowrap}
+.chip b{color:var(--ink);font-weight:600}
+.chip.cloud{background:var(--ok-soft);border-color:transparent}
+.chip.off{background:var(--warn-soft);border-color:transparent}
+main{display:grid;grid-template-columns:320px minmax(0,1fr);gap:20px;max-width:1280px;margin:0 auto;padding:20px clamp(14px,3vw,28px) 48px}
+@media(max-width:880px){main{grid-template-columns:1fr}}
+.panel{background:var(--panel);border:1px solid var(--rule);border-radius:var(--radius);box-shadow:var(--shadow);padding:16px}
+h2{font-size:1rem;margin:0 0 10px}
+h3{font-size:.9rem;margin:18px 0 8px;color:var(--muted);font-weight:600}
+.drop{border:1.5px dashed var(--rule);border-radius:10px;padding:16px;text-align:center;color:var(--muted);font-size:.88rem;transition:.15s;background:var(--soft)}
+.drop.over{border-color:var(--accent);background:var(--accent-soft);color:var(--ink)}
+.drop label{color:var(--accent);font-weight:600;cursor:pointer;text-decoration:underline}
+.btn{border:1px solid var(--rule);background:var(--panel);border-radius:9px;padding:8px 14px;min-height:40px;font-weight:600}
+.btn:hover{border-color:var(--accent)}
+.btn.primary{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+.btn:disabled{opacity:.55;cursor:default}
+.btn.small{padding:4px 10px;min-height:32px;font-size:.82rem}
+.docs{list-style:none;margin:10px 0 0;padding:0;display:grid;gap:6px}
+.doc{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 8px;align-items:center;padding:8px 10px;border:1px solid var(--rule);border-radius:9px}
+.doc .n{font-weight:600;font-size:.88rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.doc .m{grid-column:1;font-size:.76rem;color:var(--muted)}
+.doc button{grid-row:1/3;grid-column:2;border:0;background:none;color:var(--muted);font-size:1.1rem;min-width:36px;min-height:36px;border-radius:8px}
+.doc button:hover{color:var(--bad);background:var(--bad-soft)}
+.empty{color:var(--muted);font-size:.88rem;padding:8px 0}
+.status{font-size:.82rem;margin-top:8px;min-height:1.2em;color:var(--muted)}
+.status.err{color:var(--bad)}.status.ok{color:var(--ok)}
+form.ask{display:flex;gap:8px}
+form.ask input{flex:1;border:1.5px solid var(--rule);border-radius:10px;padding:12px 14px;font-size:16px;background:var(--panel)}
+form.ask input:focus{border-color:var(--accent);outline:none}
+.suggest{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.suggest button{border:1px solid var(--rule);background:var(--soft);border-radius:999px;padding:5px 12px;font-size:.82rem;min-height:32px}
+.suggest button:hover{border-color:var(--accent);background:var(--accent-soft)}
+.answer{margin-top:18px}
+.answer .text{font-size:1.02rem;line-height:1.65;white-space:pre-wrap}
+.cite{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:20px;padding:0 5px;margin:0 1px;border-radius:6px;background:var(--accent-soft);color:var(--accent);font:600 .74rem var(--mono);border:0;vertical-align:1px}
+.cite:hover{background:var(--accent);color:var(--accent-ink)}
+.notfound{padding:12px 14px;border-radius:10px;background:var(--warn-soft);color:var(--ink)}
+.trace{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;margin-top:6px}
+.step{background:var(--soft);border-radius:9px;padding:8px 10px}
+.step b{display:block;font:600 1rem var(--mono)}
+.step span{font-size:.75rem;color:var(--muted)}
+.sources{display:grid;gap:8px}
+.src{border:1px solid var(--rule);border-radius:10px;padding:10px 12px;transition:border-color .2s,background .2s}
+.src.flash{border-color:var(--accent);background:var(--accent-soft)}
+.src header{all:unset;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.src .num{font:600 .78rem var(--mono);background:var(--accent);color:var(--accent-ink);border-radius:6px;padding:1px 7px}
+.src .where{font-weight:600;font-size:.88rem}
+.src .where small{color:var(--muted);font-weight:500}
+.badge{font-size:.7rem;padding:1px 7px;border-radius:999px;background:var(--ok-soft);color:var(--ok);font-weight:600}
+.badge.no{background:var(--soft);color:var(--muted)}
+.score{margin-left:auto;display:flex;align-items:center;gap:6px;font:600 .75rem var(--mono);color:var(--muted)}
+.bar{width:70px;height:6px;border-radius:3px;background:var(--soft);overflow:hidden}
+.bar i{display:block;height:100%;background:var(--accent)}
+.src p{margin:8px 0 0;font-size:.86rem;color:var(--muted);white-space:pre-wrap;max-height:7.5em;overflow:hidden}
+.src.open p{max-height:none}
+.src .more{border:0;background:none;color:var(--accent);font-size:.8rem;padding:4px 0 0;min-height:28px}
+.hint{font-size:.8rem;color:var(--muted)}
+.hist{list-style:none;margin:0;padding:0;display:grid;gap:4px}
+.hist button{all:unset;cursor:pointer;display:block;font-size:.84rem;padding:6px 8px;border-radius:8px;color:var(--muted)}
+.hist button:hover{background:var(--soft);color:var(--ink)}
+.spin{display:inline-block;width:14px;height:14px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:s .7s linear infinite;vertical-align:-2px}
+@keyframes s{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.spin{animation:none}}
+.token input{width:100%;border:1px solid var(--rule);border-radius:8px;padding:8px 10px;font-size:16px;background:var(--panel)}
+.hero{display:grid;gap:4px;margin-bottom:12px}
+.hero h1{font-size:clamp(1.3rem,2.4vw,1.7rem);margin:0;line-height:1.2}
+.hero p{margin:0;color:var(--muted)}
+/* NEW: streaming + live metrics */
+.opts{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;margin-top:10px;font-size:.85rem;color:var(--muted)}
+.switch{display:inline-flex;align-items:center;gap:8px;cursor:pointer;user-select:none}
+.switch input{appearance:none;width:36px;height:20px;border-radius:999px;background:var(--rule);position:relative;transition:.15s;cursor:pointer;margin:0}
+.switch input::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;transition:.15s;box-shadow:0 1px 2px rgba(0,0,0,.25)}
+.switch input:checked{background:var(--accent)}
+.switch input:checked::after{left:18px}
+.live{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:8px;margin:14px 0 4px}
+.kpi{background:var(--soft);border-radius:9px;padding:8px 10px;border:1px solid transparent}
+.kpi b{display:block;font:600 1.05rem var(--mono)}
+.kpi span{font-size:.72rem;color:var(--muted)}
+.kpi small{display:block;font-size:.7rem;color:var(--muted);font-family:var(--mono)}
+.kpi.hot{border-color:var(--accent)}
+.phase{font-size:.82rem;color:var(--muted);display:flex;align-items:center;gap:8px;min-height:1.4em}
+.cursor{display:inline-block;width:.55em;height:1.05em;background:var(--accent);vertical-align:-2px;margin-left:2px;animation:blink 1s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
+@media (prefers-reduced-motion:reduce){.cursor{animation:none}}
+.dash{font-size:.82rem;font-weight:600;color:var(--accent);text-decoration:none;border:1px solid var(--rule);border-radius:8px;padding:5px 10px;white-space:nowrap}
+.dash:hover{border-color:var(--accent)}
+.tracelink{font-size:.8rem;margin-top:10px}
+.tracelink a{color:var(--accent)}
+footer{max-width:1280px;margin:0 auto;padding:0 clamp(14px,3vw,28px) 30px;color:var(--muted);font-size:.8rem}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><rect x="3" y="2" width="15" height="20" rx="3" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M7 8h7M7 12h7M7 16h4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="18.5" cy="17.5" r="4.2" fill="var(--panel)" stroke="var(--accent)" stroke-width="2"/><path d="m21.5 20.5 2.5 2.5" stroke="var(--accent)" stroke-width="2.2" stroke-linecap="round"/></svg>
+    <span>AskDocs <small>RAG on Google Cloud</small></span>
+  </div>
+  <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><div class="chips" id="backends" aria-label="Backends in use"></div><a class="dash" href="/dashboard" target="_blank" rel="noopener">Request dashboard ↗</a></div>
+</header>
+
+<main>
+  <aside class="panel" aria-labelledby="docsTitle">
+    <h2 id="docsTitle">Documents</h2>
+    <div class="token" id="tokenBox" hidden>
+      <label class="hint" for="token">Admin token (needed to upload or delete)</label>
+      <input id="token" type="password" autocomplete="off">
+    </div>
+    <div class="drop" id="drop">
+      <div>Drop a PDF, TXT or MD file here, or <label for="file">browse</label></div>
+      <input id="file" type="file" accept=".pdf,.txt,.md" hidden>
+      <div class="hint" id="limit"></div>
+    </div>
+    <div class="status" id="upStatus" aria-live="polite"></div>
+    <ul class="docs" id="docs"></ul>
+    <div class="empty" id="noDocs" hidden>No documents yet. <button class="btn small" type="button" id="seed">Load sample documents</button><div class="hint" style="margin-top:6px">Six short course notes on Cloud Run, Spaces, Vertex AI, storage and costs.</div></div>
+    <h3>Your questions</h3>
+    <ul class="hist" id="hist"><li class="hint">Questions you ask appear here.</li></ul>
+  </aside>
+
+  <section class="panel" aria-labelledby="askTitle">
+    <div class="hero">
+      <h1 id="askTitle">Ask your documents</h1>
+      <p>Answers come only from the uploaded files, with numbered citations you can open.</p>
+    </div>
+    <form class="ask" id="askForm">
+      <label for="q" class="hint" hidden>Question</label>
+      <input id="q" type="text" maxlength="500" placeholder="e.g. How do I roll back a bad Cloud Run release?" autocomplete="off" required>
+      <button class="btn primary" type="submit" id="askBtn">Ask</button>
+    </form>
+    <div class="opts">
+      <label class="switch"><input type="checkbox" id="streamToggle" checked> Stream the answer</label>
+      <span id="streamHint">Tokens appear as Gemini writes them. Turn off to feel the difference.</span>
+    </div>
+    <div class="suggest" id="suggest" aria-label="Example questions"></div>
+    <div class="answer" id="answer" aria-live="polite"></div>
+  </section>
+</main>
+<footer>AskDocs answers from retrieved passages only. Check important answers against the sources. <span id="ver"></span></footer>
+
+<script>
+{
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const store = { get(k) { try { return sessionStorage.getItem(k) || ""; } catch (e) { return ""; } }, set(k, v) { try { sessionStorage.setItem(k, v); } catch (e) {} } };
+const EXAMPLES = [
+  "How do I roll back a bad Cloud Run release?",
+  "Why does my deploy fail with PORT=8080?",
+  "Do Docker Spaces need a paid plan?",
+  "How does Cloud Run call Gemini without an API key?",
+  "When should I use Firestore instead of Cloud Storage?",
+  "What will a class demo cost?"
+];
+let info = null, history = [];
+
+async function api(path, opts = {}) {
+  const headers = Object.assign({}, opts.headers || {});
+  const tok = $("#token").value.trim();
+  if (tok) headers["X-Admin-Token"] = tok;
+  const res = await fetch(path, Object.assign({}, opts, { headers }));
+  let body = null;
+  try { body = await res.json(); } catch (e) {}
+  if (!res.ok) {
+    let msg = body && body.detail;
+    if (Array.isArray(msg)) msg = msg.map(d => d.msg).join("; ");
+    throw new Error(msg || `HTTP ${res.status}`);
+  }
+  return body;
+}
+
+async function loadInfo() {
+  info = await api("/api/info");
+  const b = info.backends, cloud = v => /offline|memory|local|hash/.test(v) ? "off" : "cloud";
+  $("#backends").innerHTML = [["Embeddings", b.embeddings], ["Vectors", b.vector_store], ["Files", b.file_store], ["Answers", b.llm]]
+    .map(([k, v]) => `<span class="chip ${cloud(v)}">${esc(k)}: <b>${esc(v)}</b></span>`).join("");
+  $("#tokenBox").hidden = !info.admin_token_required;
+  $("#limit").textContent = `Up to ${info.max_upload_mb} MB. Text-based PDFs only (not scans).`;
+  $("#ver").textContent = `v${info.version} · revision ${info.revision}`;
+}
+
+async function loadDocs() {
+  const { documents } = await api("/api/documents");
+  $("#noDocs").hidden = documents.length > 0;
+  $("#docs").innerHTML = documents.map(d => `<li class="doc"><span class="n" title="${esc(d.name)}">${esc(d.name)}</span>
+    <span class="m">${d.chunks} chunk${d.chunks === 1 ? "" : "s"} · ${(d.size_bytes / 1024).toFixed(1)} KB</span>
+    <button type="button" data-id="${esc(d.id)}" data-name="${esc(d.name)}" aria-label="Delete ${esc(d.name)}" title="Delete">×</button></li>`).join("");
+}
+
+function status(msg, cls) { const s = $("#upStatus"); s.className = "status " + (cls || ""); s.innerHTML = msg; }
+
+async function upload(file) {
+  if (!file) return;
+  status(`<span class="spin"></span> Reading, chunking and embedding ${esc(file.name)}…`);
+  const fd = new FormData(); fd.append("file", file);
+  try {
+    const r = await api("/api/documents", { method: "POST", body: fd });
+    const t = r.timings_ms;
+    status(`Added ${esc(r.name)}: ${r.chunks} chunk${r.chunks === 1 ? "" : "s"}, embedded in ${Math.round(t.embed_chunks ?? t.embed ?? 0)} ms.`, "ok");
+    await Promise.all([loadDocs(), loadInfo()]);
+  } catch (e) { status(esc(e.message), "err"); }
+}
+
+$("#file").addEventListener("change", e => { upload(e.target.files[0]); e.target.value = ""; });
+const drop = $("#drop");
+["dragenter", "dragover"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
+drop.addEventListener("drop", e => upload(e.dataTransfer.files[0]));
+
+$("#docs").addEventListener("click", async e => {
+  const b = e.target.closest("button[data-id]"); if (!b) return;
+  if (b.dataset.confirm !== "1") { b.dataset.confirm = "1"; b.textContent = "Delete?"; b.style.fontSize = ".75rem"; setTimeout(() => { if (b.isConnected) { b.dataset.confirm = ""; b.textContent = "×"; b.style.fontSize = ""; } }, 3000); return; }
+  try { await api(`/api/documents/${encodeURIComponent(b.dataset.id)}`, { method: "DELETE" }); status(`Deleted ${esc(b.dataset.name)}.`, "ok"); await Promise.all([loadDocs(), loadInfo()]); }
+  catch (err) { status(esc(err.message), "err"); }
+});
+
+$("#seed").addEventListener("click", async e => {
+  e.target.disabled = true; status('<span class="spin"></span> Loading the sample documents…');
+  try { const r = await api("/api/seed", { method: "POST" }); status(`Loaded ${r.loaded.length} documents (${r.chunks} chunks).`, "ok"); await Promise.all([loadDocs(), loadInfo()]); }
+  catch (err) { status(esc(err.message), "err"); }
+  e.target.disabled = false;
+});
+
+$("#token").value = store.get("askdocs-token");
+$("#token").addEventListener("change", e => store.set("askdocs-token", e.target.value));
+
+$("#suggest").innerHTML = EXAMPLES.map(q => `<button type="button">${esc(q)}</button>`).join("");
+$("#suggest").addEventListener("click", e => { const b = e.target.closest("button"); if (b) { $("#q").value = b.textContent; ask(); } });
+
+/* ---------------------------------------------------------------------------------
+   NEW: streaming. How the page reads Server-Sent Events from a POST request:
+   fetch() gives us response.body, a ReadableStream of bytes. We decode the bytes to text,
+   cut it at blank lines (the end of each SSE event), and handle each event as it arrives.
+   (The built-in EventSource API would do the parsing for us, but it only supports GET.)
+
+   We also time the request from the browser's side with performance.now():
+     client TTFB  fetch() called -> first bytes of the body arrive
+     client TTFT  fetch() called -> first token event arrives
+     client E2E   fetch() called -> done event
+   and post those numbers back to the server, so the dashboard can show the user's view
+   next to the server's view of the same request.
+   --------------------------------------------------------------------------------- */
+let current = null;   // the answer being rendered: {text, sources, ...}
+
+function answerHTML(text) {
+  const ns = new Set((current?.sources || []).map(s => s.n));
+  return esc(text).replace(/\[(\d+)\]/g, (m, n) => ns.has(+n) ? `<button type="button" class="cite" data-n="${n}" aria-label="Show source ${n}">${n}</button>` : m);
+}
+
+function fmt(ms) { return ms == null ? "–" : ms >= 10000 ? (ms / 1000).toFixed(1) + " s" : Math.round(ms) + " ms"; }
+
+function renderShell(streamed) {
+  $("#answer").innerHTML = `
+    <div class="live" id="live">
+      <div class="kpi" id="k-ttfb"><span>Time to first byte</span><b>–</b><small>server –</small></div>
+      <div class="kpi" id="k-ttft"><span>Time to first token</span><b>–</b><small>server –</small></div>
+      <div class="kpi" id="k-tpot"><span>Time per output token</span><b>–</b><small>&nbsp;</small></div>
+      <div class="kpi" id="k-tps"><span>Tokens per second</span><b>–</b><small>&nbsp;</small></div>
+      <div class="kpi" id="k-e2e"><span>End to end</span><b>–</b><small>server –</small></div>
+    </div>
+    <div class="phase" id="phase"><span class="spin"></span> ${streamed ? "Connecting…" : "Waiting for the complete answer (streaming is off)…"}</div>
+    <h3 style="margin-top:6px">Answer</h3>
+    <div class="text" id="ansText"></div>
+    <div id="after"></div>`;
+}
+
+function setKpi(id, big, small, hot) {
+  const el = $("#" + id); if (!el) return;
+  el.querySelector("b").textContent = big;
+  if (small !== undefined) el.querySelector("small").textContent = small;
+  el.classList.toggle("hot", !!hot);
+}
+
+function renderText(final) {
+  const el = $("#ansText"); if (!el || !current) return;
+  const notFound = /couldn't find that/i.test(current.text) && (current.sources || []).length === 0;
+  el.className = notFound ? "notfound" : "text";
+  el.innerHTML = answerHTML(current.text) + (final ? "" : '<span class="cursor" aria-hidden="true"></span>');
+}
+
+function renderAfter(done) {
+  const r = current, m = done.metrics || {}, u = done.usage || {};
+  const cited = new Set(done.cited || []);
+  const tokens = u.input_tokens != null ? `<div class="step"><b>${u.input_tokens} → ${u.output_tokens ?? 0}</b><span>tokens in → out${u.thinking_tokens ? ` (+${u.thinking_tokens} thinking)` : ""}</span></div>` : u.output_tokens ? `<div class="step"><b>~${u.output_tokens}</b><span>output words (offline, estimated)</span></div>` : "";
+  const steps = [["Retrieval (embed + search)", m.retrieval_ms, r.models?.store || ""], ["Model: until first token", m.model_ttft_ms, r.models?.llm || ""], ["Model: writing", m.decode_ms, r.models?.llm || ""]];
+  $("#after").innerHTML = `
+    <h3>How this answer was made</h3>
+    <div class="trace">${steps.map(([n, ms, mdl]) => `<div class="step"><b>${fmt(ms)}</b><span>${esc(n)}${mdl ? " · " + esc(mdl) : ""}</span></div>`).join("")}${tokens}
+      ${m.cost_usd ? `<div class="step"><b>$${m.cost_usd.toFixed(6)}</b><span>estimated model cost</span></div>` : ""}</div>
+    <p class="tracelink">Trace <code>${esc(done.trace_id || "")}</code> · <a href="/dashboard#${encodeURIComponent(done.trace_id || "")}" target="_blank" rel="noopener">see this request's full lifecycle on the dashboard ↗</a></p>
+    <h3>Sources retrieved (${r.sources.length})</h3>
+    ${r.sources.length ? `<div class="sources">${r.sources.map(s => `
+      <article class="src" id="src-${s.n}">
+        <header><span class="num">${s.n}</span><span class="where">${esc(s.doc_name)}${s.heading ? ` <small>› ${esc(s.heading)}</small>` : ""}</span>
+          <span class="badge ${cited.has(s.n) ? "" : "no"}">${cited.has(s.n) ? "cited" : "not cited"}</span>
+          <span class="score" title="Cosine similarity between the question and this chunk">${s.score.toFixed(2)}<span class="bar"><i style="width:${Math.max(4, Math.min(100, s.score * 100))}%"></i></span></span></header>
+        <p>${esc(s.text)}</p><button type="button" class="more">Show all</button>
+      </article>`).join("")}</div>` : `<p class="hint">No passage scored above the relevance threshold (${info ? info.min_score : ""}).</p>`}
+    ${r.below && r.below.length ? `<p class="hint">Also retrieved but below the threshold: ${r.below.map(b => `${esc(b.doc_name)} (${b.score.toFixed(2)})`).join(", ")}</p>` : ""}`;
+}
+
+function showServerMetrics(m) {
+  setKpi("k-tpot", m.tpot_ms != null ? m.tpot_ms.toFixed(1) + " ms" : "–", m.tokens_per_s ? "server, decode only" : " ");
+  setKpi("k-tps", m.tokens_per_s != null ? String(m.tokens_per_s) : "–", "while writing");
+  ["ttfb", "ttft", "e2e"].forEach(k => { const el = $("#k-" + k); if (el) el.querySelector("small").textContent = "server " + fmt(m[k + "_ms"]); });
+}
+
+function reportClient(traceId, c) {
+  if (!traceId) return;
+  // keepalive: the report still goes out if the user leaves the page right away.
+  fetch(`/api/traces/${encodeURIComponent(traceId)}/client`, { method: "POST", keepalive: true,
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify(c) }).catch(() => {});
+}
+
+async function askStream(q) {
+  current = { text: "", sources: [], below: [], models: null };
+  renderShell(true);
+  const t0 = performance.now(), c = { streamed: true, chunks: 0 };
+  let traceId = null, done = null, frame = 0;
+  const res = await fetch("/api/ask/stream", { method: "POST",
+    headers: Object.assign({ "Content-Type": "application/json" }, $("#token").value.trim() ? { "X-Admin-Token": $("#token").value.trim() } : {}),
+    body: JSON.stringify({ question: q }) });
+  if (!res.ok) { let d = null; try { d = (await res.json()).detail; } catch (e) {} throw new Error(Array.isArray(d) ? d.map(x => x.msg).join("; ") : d || `HTTP ${res.status}`); }
+  const reader = res.body.getReader(), dec = new TextDecoder();
+  let buf = "";
+  for (;;) {
+    const { value, done: end } = await reader.read();
+    if (end) break;
+    if (c.ttfb_ms == null) { c.ttfb_ms = performance.now() - t0; setKpi("k-ttfb", fmt(c.ttfb_ms)); }
+    buf += dec.decode(value, { stream: true });
+    let cut;
+    while ((cut = buf.indexOf("\n\n")) >= 0) {           // one complete SSE event
+      const raw = buf.slice(0, cut); buf = buf.slice(cut + 2);
+      let ev = "message", data = "";
+      raw.split("\n").forEach(line => { if (line.startsWith("event:")) ev = line.slice(6).trim(); else if (line.startsWith("data:")) data += line.slice(5).trim(); });
+      const d = data ? JSON.parse(data) : {};
+      if (ev === "start") { traceId = d.trace_id; current.models = d.models; $("#phase").innerHTML = '<span class="spin"></span> Embedding the question and searching your documents…'; }
+      else if (ev === "sources") { current.sources = d.sources; current.below = d.below_threshold; $("#phase").innerHTML = `<span class="spin"></span> Found ${d.sources.length} relevant passage${d.sources.length === 1 ? "" : "s"} in ${fmt(d.retrieval_ms)}. Waiting for the first token…`; }
+      else if (ev === "token") {
+        if (c.ttft_ms == null) { c.ttft_ms = performance.now() - t0; setKpi("k-ttft", fmt(c.ttft_ms), undefined, true); $("#phase").innerHTML = '<span class="spin"></span> Writing…'; }
+        c.chunks++; current.text += d.t;
+        // Render at most once per animation frame: smooth even when tokens arrive in bursts.
+        if (!frame) frame = requestAnimationFrame(() => { frame = 0; renderText(false); });
+      }
+      else if (ev === "done") { done = d; }
+      else if (ev === "error") { throw Object.assign(new Error(d.detail), { traceId: d.trace_id }); }
+    }
+  }
+  if (!done) throw new Error("The stream ended before the answer finished.");
+  c.e2e_ms = performance.now() - t0;
+  if (frame) cancelAnimationFrame(frame);
+  current.text = done.answer; renderText(true);
+  setKpi("k-e2e", fmt(c.e2e_ms)); setKpi("k-ttft", fmt(c.ttft_ms));
+  showServerMetrics(done.metrics || {});
+  $("#phase").textContent = `Done. You saw the first words after ${fmt(c.ttft_ms)}; the full answer took ${fmt(c.e2e_ms)}.`;
+  renderAfter(done);
+  reportClient(traceId || done.trace_id, c);
+}
+
+async function askClassic(q) {
+  current = { text: "", sources: [], below: [], models: null };
+  renderShell(false);
+  const t0 = performance.now();
+  const res = await fetch("/api/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question: q }) });
+  const ttfb = performance.now() - t0;               // headers + body arrive together at the end
+  let r = null; try { r = await res.json(); } catch (e) {}
+  if (!res.ok) { const d = r && r.detail; throw new Error(Array.isArray(d) ? d.map(x => x.msg).join("; ") : d || `HTTP ${res.status}`); }
+  const e2e = performance.now() - t0;
+  current = { text: r.answer, sources: r.sources, below: r.below_threshold, models: r.models };
+  renderText(true);
+  setKpi("k-ttfb", fmt(ttfb)); setKpi("k-ttft", fmt(e2e), undefined, true); setKpi("k-e2e", fmt(e2e));
+  showServerMetrics(r.metrics || {});
+  $("#phase").textContent = `Streaming off: nothing appeared for ${fmt(e2e)}, then the whole answer at once.`;
+  renderAfter({ metrics: r.metrics, usage: r.usage, cited: r.sources.filter(s => s.cited).map(s => s.n), trace_id: r.trace_id });
+  reportClient(r.trace_id, { streamed: false, ttfb_ms: ttfb, ttft_ms: e2e, e2e_ms: e2e, chunks: 1 });
+}
+
+$("#answer").addEventListener("click", e => {
+  const c = e.target.closest(".cite");
+  if (c) { const el = $("#src-" + c.dataset.n); if (el) { el.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "nearest" }); el.classList.add("flash", "open"); setTimeout(() => el.classList.remove("flash"), 1400); } }
+  const m = e.target.closest(".more");
+  if (m) { const a = m.closest(".src"); a.classList.toggle("open"); m.textContent = a.classList.contains("open") ? "Show less" : "Show all"; }
+});
+
+let busy = false;
+async function ask() {
+  const q = $("#q").value.trim(); if (q.length < 3 || busy) return;
+  busy = true;
+  const btn = $("#askBtn"); btn.disabled = true; btn.innerHTML = '<span class="spin"></span>';
+  try { await ($("#streamToggle").checked ? askStream(q) : askClassic(q)); }
+  catch (e) {
+    const ph = $("#phase"); if (ph) ph.textContent = "";
+    const box = $("#ansText") || $("#answer");
+    box.className = "notfound"; box.innerHTML = esc(e.message) + (e.traceId ? ` <span class="hint">(trace ${esc(e.traceId)})</span>` : "");
+  }
+  history = [q, ...history.filter(h => h !== q)].slice(0, 8);
+  $("#hist").innerHTML = history.map(h => `<li><button type="button">${esc(h)}</button></li>`).join("");
+  btn.disabled = false; btn.textContent = "Ask"; busy = false;
+}
+$("#askForm").addEventListener("submit", e => { e.preventDefault(); ask(); });
+$("#streamToggle").addEventListener("change", e => { $("#streamHint").textContent = e.target.checked ? "Tokens appear as Gemini writes them. Turn off to feel the difference." : "Off: the page waits for the complete answer, like a classic API call."; });
+$("#hist").addEventListener("click", e => { const b = e.target.closest("button"); if (b) { $("#q").value = b.textContent; ask(); } });
+
+Promise.all([loadInfo(), loadDocs()]).catch(e => status(esc(e.message), "err"));
+}
+</script>
+</body>
+</html>

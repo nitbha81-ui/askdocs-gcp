@@ -1,0 +1,28 @@
+{
+  "name": "askdocs_tpot_ms",
+  "description": "AskDocs time per output token, from request_trace logs",
+  "filter": "resource.type=\"cloud_run_revision\" AND resource.labels.service_name=\"askdocs\" AND jsonPayload.event=\"request_trace\" AND (jsonPayload.kind=\"ask_stream\" OR jsonPayload.kind=\"ask\") AND jsonPayload.metrics.tpot_ms:*",
+  "valueExtractor": "EXTRACT(jsonPayload.metrics.tpot_ms)",
+  "metricDescriptor": {
+    "metricKind": "DELTA",
+    "valueType": "DISTRIBUTION",
+    "unit": "ms",
+    "labels": [
+      {
+        "key": "kind",
+        "valueType": "STRING",
+        "description": "ask_stream or ask"
+      }
+    ]
+  },
+  "labelExtractors": {
+    "kind": "EXTRACT(jsonPayload.kind)"
+  },
+  "bucketOptions": {
+    "exponentialBuckets": {
+      "numFiniteBuckets": 32,
+      "growthFactor": 1.3,
+      "scale": 0.5
+    }
+  }
+}
